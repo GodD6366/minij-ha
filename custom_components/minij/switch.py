@@ -7,7 +7,7 @@ import logging
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import MinijCoordinator
@@ -49,7 +49,8 @@ class _MinijSwitchBase(MinijEntity, SwitchEntity):
             stats = MinijClient.build_stats(user_mode, {"dryingCompoundOption": drying})
             await self.coordinator.client.activate(mode_id, stats)
         except MinijAuthError as err:
-            raise ConfigEntryAuthFailed(str(err)) from err
+            self._entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(f"认证已失效，请重新登录：{err}") from err
         except MinijError as err:
             raise HomeAssistantError(f"启动失败：{err}") from err
 
@@ -64,7 +65,8 @@ class _MinijSwitchBase(MinijEntity, SwitchEntity):
         try:
             await self.coordinator.client.operate(operate_type)
         except MinijAuthError as err:
-            raise ConfigEntryAuthFailed(str(err)) from err
+            self._entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(f"认证已失效，请重新登录：{err}") from err
         except MinijError as err:
             raise HomeAssistantError(f"停止失败（{operate_type}）：{err}") from err
         await asyncio.sleep(1)

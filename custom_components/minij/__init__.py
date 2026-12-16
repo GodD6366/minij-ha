@@ -1,6 +1,7 @@
 """MINIJ 小吉洗衣机集成入口。"""
 from __future__ import annotations
 
+import inspect
 import logging
 from datetime import timedelta
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -29,13 +30,20 @@ PLATFORMS: list[Platform] = [Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 class MinijCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """轮询设备状态。"""
 
-    def __init__(self, hass: HomeAssistant, client: MinijClient, interval: int) -> None:
-        super().__init__(
-            hass,
-            _LOGGER,
-            name=DOMAIN,
-            update_interval=timedelta(seconds=interval),
-        )
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: MinijClient,
+        interval: int,
+    ) -> None:
+        kwargs: dict[str, Any] = {
+            "name": DOMAIN,
+            "update_interval": timedelta(seconds=interval),
+        }
+        if "config_entry" in inspect.signature(DataUpdateCoordinator.__init__).parameters:
+            kwargs["config_entry"] = entry
+        super().__init__(hass, _LOGGER, **kwargs)
         self.client = client
         self.modes: list[dict[str, Any]] = []
         self.selected_mode_id: str | None = None
@@ -47,7 +55,7 @@ class MinijCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except MinijAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except MinijError as err:
-            raise UpdateFailed(str(err)) from err
+            raise ConfigEntryNotReady(str(err)) from err
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -82,7 +90,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     client = MinijClient(session, entry.data[CONF_TOKEN], entry.data[CONF_DEVICE_ID])
     interval = entry.options.get(CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
 
-    coordinator = MinijCoordinator(hass, client, interval)
+    coordinator = MinijCoordinator(hass, entry, client, interval)
     await coordinator.async_load_modes()
     await coordinator.async_config_entry_first_refresh()
 
@@ -99,5 +107,5 @@ async def _async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     return unloaded

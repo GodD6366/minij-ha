@@ -23,6 +23,38 @@ class MinijAuthError(MinijError):
 
 
 class MinijClient:
+    AUTH_ERROR_CODES = frozenset(
+        {
+            "MJ01201007",  # 用户信息失效!
+            "MJ01201019",  # 未认证或认证信息无效!
+        }
+    )
+    AUTH_ERROR_KEYWORDS = (
+        "用户信息失效",
+        "未认证",
+        "认证信息无效",
+        "认证失效",
+        "认证失败",
+        "登录失效",
+        "登录过期",
+        "登录已过期",
+        "重新登录",
+        "请先登录",
+        "未登录",
+        "token失效",
+        "token已失效",
+        "token过期",
+        "token已过期",
+        "token无效",
+        "无效token",
+        "无效的token",
+        "invalidtoken",
+        "tokeninvalid",
+        "tokenexpired",
+        "expiredtoken",
+        "unauthorized",
+    )
+
     def __init__(self, session: aiohttp.ClientSession, token: str, device_id: str) -> None:
         self._session = session
         self._token = token.strip()
@@ -51,6 +83,33 @@ class MinijClient:
             ),
         }
 
+    @staticmethod
+    def _parse_error_body(text: str) -> tuple[str, str] | None:
+        try:
+            body = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(body, dict):
+            return None
+        code = str(body.get("errorCode") or "").strip()
+        msg = str(body.get("errorMessage") or "").strip()
+        if not code and not msg:
+            return None
+        return code, msg
+
+    @staticmethod
+    def _format_error(code: str, msg: str) -> str:
+        if code and msg:
+            return f"{code}: {msg}"
+        return code or msg or "接口返回失败"
+
+    @classmethod
+    def _is_auth_error(cls, error_code: str, error_message: str) -> bool:
+        if error_code in cls.AUTH_ERROR_CODES:
+            return True
+        compact = "".join(error_message.lower().split())
+        return any(keyword in compact for keyword in cls.AUTH_ERROR_KEYWORDS)
+
     async def _request(
         self,
         method: str,
@@ -64,10 +123,19 @@ class MinijClient:
             async with self._session.request(
                 method, url, params=params, json=payload, headers=self._headers(), timeout=TIMEOUT
             ) as resp:
-                if resp.status in (401, 403):
-                    raise MinijAuthError("token 失效或没有该设备的控制权限")
                 text = await resp.text()
+                if resp.status in (401, 403):
+                    parsed = self._parse_error_body(text)
+                    detail = (
+                        self._format_error(*parsed)
+                        if parsed
+                        else "token 失效或没有该设备的控制权限"
+                    )
+                    raise MinijAuthError(detail)
                 if resp.status != 200:
+                    parsed = self._parse_error_body(text)
+                    if parsed and self._is_auth_error(*parsed):
+                        raise MinijAuthError(self._format_error(*parsed))
                     raise MinijError(f"HTTP {resp.status}: {text[:200]}")
         except aiohttp.ClientError as err:  # noqa: PERF203
             raise MinijError(f"网络错误: {err}") from err
@@ -79,8 +147,16 @@ class MinijClient:
         except ValueError as err:
             raise MinijError(f"返回非 JSON: {text[:200]}") from err
 
+        if not isinstance(body, dict):
+            raise MinijError(f"返回格式异常: {text[:200]}")
+
         if not body.get("success"):
-            raise MinijError(f"{body.get('errorCode')}: {body.get('errorMessage')}")
+            error_code = str(body.get("errorCode") or "").strip()
+            error_message = str(body.get("errorMessage") or "").strip()
+            detail = self._format_error(error_code, error_message)
+            if self._is_auth_error(error_code, error_message):
+                raise MinijAuthError(detail)
+            raise MinijError(detail)
         return body.get("data")
 
     # ---- 登录 ----

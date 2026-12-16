@@ -23,6 +23,7 @@
       },
       "reauth_code": {
         "title": "输入验证码",
+        "description": "验证码已发送到 {phone}。",
         "data": { "code": "短信验证码" }
       }
     },
@@ -33,7 +34,8 @@
       "unknown": "发生未知错误，请查看日志"
     },
     "abort": {
-      "already_configured": "该设备已添加，已更新登录信息"
+      "already_configured": "该设备已添加，已更新登录信息",
+      "reauth_successful": "重新登录成功"
     }
   },
   "options": {

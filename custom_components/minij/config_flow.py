@@ -127,53 +127,68 @@ class MinijConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     # ---- 重新认证 ----
+    def _reauth_entry(self) -> config_entries.ConfigEntry:
+        if hasattr(self, "_get_reauth_entry"):
+            return self._get_reauth_entry()
+        return self.hass.config_entries.async_get_entry(self.context["entry_id"])
+
     async def async_step_reauth(self, entry_data):
         self._phone = entry_data.get(CONF_PHONE)
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input=None):
         errors: dict[str, str] = {}
-        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        entry = self._reauth_entry()
 
-        if user_input is not None and "phone" in user_input:
-            phone = user_input["phone"].strip()
+        if user_input is not None and CONF_PHONE in user_input:
+            phone = user_input[CONF_PHONE].strip()
+            self._phone = phone
             client = MinijClient(async_get_clientsession(self.hass), "", "")
             try:
                 await client.send_sms(phone)
-            except MinijError:
+            except MinijError as err:
+                _LOGGER.warning("重新认证发送验证码失败: %s", err)
                 errors["base"] = "cannot_connect"
             else:
-                self._phone = phone
                 return await self.async_step_reauth_code()
 
+        default_phone = self._phone or entry.data.get(CONF_PHONE) or ""
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Required("phone", default=entry.data.get(CONF_PHONE, "")): str}),
+            data_schema=vol.Schema({vol.Required(CONF_PHONE, default=default_phone): str}),
             errors=errors,
         )
 
     async def async_step_reauth_code(self, user_input=None):
         errors: dict[str, str] = {}
-        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        entry = self._reauth_entry()
+        phone = self._phone or entry.data.get(CONF_PHONE) or ""
         if user_input is not None:
             client = MinijClient(async_get_clientsession(self.hass), "", entry.data[CONF_DEVICE_ID])
             try:
-                await client.login_by_phone(self._phone, user_input["code"].strip())
+                await client.login_by_phone(phone, user_input["code"].strip())
+            except MinijAuthError:
+                errors["base"] = "invalid_auth"
             except MinijError as err:
                 _LOGGER.warning("重新认证失败: %s", err)
-                errors["base"] = "invalid_auth"
+                msg = str(err).lower()
+                if any(k in msg for k in ("captcha", "验证码", "auth", "token", "code")):
+                    errors["base"] = "invalid_auth"
+                else:
+                    errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("重新认证未知异常")
                 errors["base"] = "unknown"
             else:
                 return self.async_update_reload_and_abort(
                     entry,
-                    data={**entry.data, CONF_TOKEN: client.token, CONF_PHONE: self._phone},
+                    data={**entry.data, CONF_TOKEN: client.token, CONF_PHONE: phone},
                 )
         return self.async_show_form(
             step_id="reauth_code",
             data_schema=vol.Schema({vol.Required("code"): str}),
             errors=errors,
+            description_placeholders={"phone": phone},
         )
 
     @staticmethod
